@@ -136,6 +136,10 @@ sub _open2_for {
   my ($foreign_stdin, $foreign_stdout, $pid) = $self->_start_perl(@_);
   my $to_send = $self->fatnode_text;
   log_debug { my $len = length($to_send); "Sending contents of fat node to remote node; size is '$len' characters" };
+  if ($self->_cygwin_select_for_write_can_hang) {
+    $self->_send_without_cygwin_select($foreign_stdin, $to_send);
+    return ($foreign_stdin, $foreign_stdout, $pid);
+  }
   Object::Remote->current_loop
                 ->watch_io(
                     handle => $foreign_stdin,
@@ -159,6 +163,43 @@ sub _open2_for {
                     }
                   );
   return ($foreign_stdin, $foreign_stdout, $pid);
+}
+
+#select() for writing can hang forever in Cygwin 3.3.0 to 3.5.1 on a pipe
+#that a native Windows program reads, see
+#https://github.com/msys2/msys2-runtime/issues/202. Can go once nobody
+#runs those versions any more.
+sub _cygwin_select_for_write_can_hang {
+  return 0 unless $^O eq 'cygwin';
+  require POSIX;
+  require version;
+  return 0 unless
+    my ($cygwin) = (POSIX::uname())[2] =~ /^(\d+\.\d+\.\d+)/;
+  $cygwin = version->parse("v$cygwin");
+  return $cygwin >= version->parse('v3.3.0') && $cygwin < version->parse('v3.5.2');
+}
+
+sub _send_without_cygwin_select {
+  my ($self, $foreign_stdin, $to_send) = @_;
+  my $was_blocking = $foreign_stdin->blocking(0); #non-blocking write allows the connect timeout to fire
+  my $send; $send = sub {
+    while (length $to_send) {
+      my $len = syswrite $foreign_stdin, $to_send, 32768;
+      if (defined $len) {
+        substr($to_send, 0, $len) = '';
+      } elsif ($!{EAGAIN}) {
+        #a short wait lets the pipe drain without keeping a core busy
+        Object::Remote->current_loop->watch_time(after => 0.002, code => $send);
+        return;
+      } else {
+        last;
+      }
+    }
+    $foreign_stdin->blocking($was_blocking);
+    undef $send;
+  };
+  $send->();
+  return;
 }
 
 sub _setup_watchdog_reset {
