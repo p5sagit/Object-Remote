@@ -2,6 +2,8 @@ Revision history for Object-Remote
 
   - speed up large messages by using Cpanel::JSON::XS or JSON::XS where installed
   - fix connecting through native Windows programs hanging forever in Cygwin 3.3.0 to 3.5.1
+  - fix the fat node containing no modules on Windows when Object::Remote
+    can only be found through -I or "use lib"
 
 0.005004 - 2026-10-11
   - fix Windows value for $^O (it's MSWin32, not Win32)

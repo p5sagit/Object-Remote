@@ -23,11 +23,8 @@ ok $data !~ m|MODULELOADER_HOOK|mx,'MODULELOADER_HOOK should not be in the fatpa
 
 my $has_modules = qr|^\$fatpacked\{"Object/Remote/Node\.pm"\}|m;
 
-$TODO = 'FatNode.pm quotes -I paths with single quotes, which do not work on Windows'
-  if $^O eq 'MSWin32';
 ok $data =~ $has_modules,
   'Modules that perl can only find through -I should be in the fatpack.';
-undef $TODO;
 
 SKIP: {
   skip 'windows-only path tests', 2
@@ -38,10 +35,8 @@ SKIP: {
   ok fatnode_with_perl5lib("$lib\\") =~ $has_modules,
     "a path in INC that ends in a backslash does not break FatNode";
 
-  $TODO = 'FatNode.pm quotes -I paths with single quotes, which do not work on Windows';
   ok fatnode_with_perl5lib('a"b', $lib) =~ $has_modules,
     "a path in INC with a double quote does not break FatNode";
-  undef $TODO;
 }
 
 sub fatnode_with_perl5lib {
