@@ -20,12 +20,22 @@ my %maybe_libs = map +($_ => 1), grep defined, (values %Config, '.');
 my @extra_libs = grep not(ref($_) or $maybe_libs{$_}), @INC;
 my $extra_libs = join '', map {
     my $lib = $_;
-    $lib =~ s{'}{'\\''}g;
-    "  -I'$lib'\n";
+    # Use double quotes on Windows. Single quotes don't quote arguments there.
+    $^O eq "MSWin32" ? do {
+      # escape each double quote with a backslash.
+      # double backslashes already in front of it, so they stay backslashes
+      $lib =~ s{(\\*)"}{$1$1\\"}g;
+      # double backslashes at the end so they don't escape the closing quote
+      $lib =~ s{(\\+)\z}{$1$1};
+      qq{  -I"$lib"\n};
+    } : do {
+      $lib =~ s{'}{'\\''}g;
+      "  -I'$lib'\n";
+    };
 } @extra_libs;
 
 
-### NOTE: The command above can't have single quotes:
+### NOTE: The command below can't have single quotes:
 ##     single quotes are not compatible with Windows
 my $command = qq(
   $^X
