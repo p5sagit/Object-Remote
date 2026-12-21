@@ -1,0 +1,330 @@
+name: Test
+on:
+  push: ~
+  pull_request: ~
+
+permissions:
+  contents: read
+
+jobs:
+  perl-versions:
+    runs-on: ubuntu-latest
+    name: Calculate Perl Versions
+    outputs:
+      images: ${{ toJSON(fromJSON(steps.perl-images.outputs.result).images) }}
+      last-image: ${{ toJSON(fromJSON(steps.perl-images.outputs.result).last-image) }}
+      strawberry-versions: ${{ steps.strawberry-versions.outputs.perl-versions }}
+    steps:
+      # Starts at 5.10, because Future 0.49, the oldest version that Object::Remote accepts, needs
+      # 5.10.
+      - id: perl-versions
+        uses: perl-actions/perl-versions@v2
+        with:
+          since-perl: v5.10
+          with-devel: true
+      # Starts at 5.26, because older Strawberry Perls come with dmake instead of gmake.
+      - id: strawberry-versions
+        uses: perl-actions/perl-versions@v2
+        with:
+          since-perl: v5.26
+          target: windows-strawberry
+      - id: perl-images
+        uses: actions/github-script@v9
+        env:
+          PERL_VERSIONS: ${{ steps.perl-versions.outputs.perl-versions }}
+        with:
+          script: |
+            const perl_versions = JSON.parse(process.env.PERL_VERSIONS);
+            const images = perl_versions.map((v) => {
+              const res = v.match(/^5\.(\d+)$/);
+              let suffix = '';
+              let cpm_version = 'v1.1.0';
+              // The last versions of prerequisites that still run on this perl.
+              let pins = '';
+              if (res) {
+                const [, minor] = res;
+                if (minor < 26) {
+                  suffix = '-buster';
+                }
+                if (minor < 24) {
+                  cpm_version = '0.998003';
+                }
+                if (minor < 14) {
+                  pins = 'Future@0.50';
+                } else if (minor < 20) {
+                  pins = 'Future@0.53';
+                }
+              }
+              return {
+                version: v,
+                image: `perl:${v}${suffix}`,
+                pins: pins,
+                cpm_version: cpm_version,
+                cpm_url: `https://raw.githubusercontent.com/skaji/cpm/${cpm_version}/cpm`,
+              };
+            });
+            return {
+              images,
+              'last-image': images.findLast(i => i.image.match(/^perl:5/)),
+            };
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build
+        id: build
+        run: |
+          perl Makefile.PL
+          make manifest
+          make distdir
+          echo build="$(grep '^DISTVNAME = ' Makefile | cut -c13-)" >> "$GITHUB_OUTPUT"
+      - name: Upload build
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.build }}
+          path: ${{ steps.build.outputs.build }}
+          include-hidden-files: true
+    outputs:
+      name: ${{ steps.build.outputs.build }}
+
+  test:
+    needs:
+      - perl-versions
+      - build
+
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.perl-versions.outputs.images) }}
+
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image.image }}
+
+    env:
+      AUTOMATED_TESTING: 1
+      PERL_USE_UNSAFE_INC: 0
+
+    name: test (perl ${{ matrix.image.version }})
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.name }}
+      - uses: actions/cache@v5
+        with:
+          path: ~/.perl-cpm
+          key: cpm-${{ matrix.image.image }}
+      - name: Setup local::lib
+        run: |
+          mkdir -p "$RUNNER_TEMP/perl5/bin"
+          echo "$RUNNER_TEMP/perl5/bin" >> "$GITHUB_PATH"
+          echo "PERL5LIB=$RUNNER_TEMP/perl5/lib/perl5:$PERL5LIB" >> "$GITHUB_ENV"
+          echo "PERL_MB_OPT=--install_base $RUNNER_TEMP/perl5" >> "$GITHUB_ENV"
+          echo "PERL_MM_OPT=INSTALL_BASE=$RUNNER_TEMP/perl5" >> "$GITHUB_ENV"
+      - name: Fetch cpm
+        run: |
+          curl -o "$RUNNER_TEMP/perl5/bin/cpm" "${{ matrix.image.cpm_url }}"
+          chmod +x "$RUNNER_TEMP/perl5/bin/cpm"
+      - name: Extract configure dependencies
+        id: configure
+        uses: perl-actions/get-prereqs@v1
+        with:
+          phases: configure
+      - name: Install configure deps
+        env:
+          PREREQS: ${{ steps.configure.outputs.prereqs }}
+        run: cpm install -g $PREREQS
+      - name: Run Makefile.PL
+        run: perl Makefile.PL
+      - name: Install older prerequisites
+        if: ${{ matrix.image.pins }}
+        env:
+          PINS: ${{ matrix.image.pins }}
+        run: cpm install -g $PINS
+      - name: Extract dependencies
+        id: prereqs
+        uses: perl-actions/get-prereqs@v1
+        with:
+          phases: build test runtime
+          relationships: requires recommends suggests
+      - name: Install deps
+        env:
+          PREREQS: ${{ steps.prereqs.outputs.prereqs }}
+        run: cpm install -g $PREREQS
+      - name: Run the tests
+        run: make test
+        env:
+          AUTHOR_TESTING: 1
+
+  test-xt:
+    needs:
+      - perl-versions
+      - build
+
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ fromJSON(needs.perl-versions.outputs.last-image).image }}
+
+    env:
+      AUTOMATED_TESTING: 1
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.name }}
+      - uses: actions/cache@v5
+        with:
+          path: ~/.perl-cpm
+          key: cpm-${{ fromJSON(needs.perl-versions.outputs.last-image).image }}
+      - name: Setup local::lib
+        run: |
+          mkdir -p "$RUNNER_TEMP/perl5/bin"
+          echo "$RUNNER_TEMP/perl5/bin" >> "$GITHUB_PATH"
+          echo "PERL5LIB=$RUNNER_TEMP/perl5/lib/perl5:$PERL5LIB" >> "$GITHUB_ENV"
+          echo "PERL_MB_OPT=--install_base $RUNNER_TEMP/perl5" >> "$GITHUB_ENV"
+          echo "PERL_MM_OPT=INSTALL_BASE=$RUNNER_TEMP/perl5" >> "$GITHUB_ENV"
+      - name: Fetch cpm
+        run: |
+          curl -o "$RUNNER_TEMP/perl5/bin/cpm" "${{ fromJSON(needs.perl-versions.outputs.last-image).cpm_url }}"
+          chmod +x "$RUNNER_TEMP/perl5/bin/cpm"
+      - name: Extract configure dependencies
+        id: configure
+        uses: perl-actions/get-prereqs@v1
+        with:
+          phases: configure
+      - name: Install configure deps
+        env:
+          PREREQS: ${{ steps.configure.outputs.prereqs }}
+        run: cpm install -g $PREREQS
+      - name: Run Makefile.PL
+        run: perl Makefile.PL
+      - name: Extract dependencies
+        id: prereqs
+        uses: perl-actions/get-prereqs@v1
+        with:
+          phases: build test runtime develop
+          relationships: requires recommends suggests
+      - name: Install deps
+        env:
+          PREREQS: ${{ steps.prereqs.outputs.prereqs }}
+        run: cpm install -g $PREREQS
+      - name: Run the xt tests
+        run: prove -l xt
+        env:
+          AUTHOR_TESTING: 1
+
+  test-windows:
+    # Skips the Strawberry Perl jobs, because Makefile.PL refuses to install on native Windows perls.
+    # Can go once Object::Remote supports them.
+    if: false
+    needs:
+      - perl-versions
+      - build
+
+    strategy:
+      fail-fast: false
+      matrix:
+        perl-version: ${{ fromJSON(needs.perl-versions.outputs.strawberry-versions) }}
+
+    runs-on: windows-latest
+    # Stops a run whose connections hang, instead of holding the runner for the default 6 hours.
+    timeout-minutes: 30
+
+    env:
+      AUTOMATED_TESTING: 1
+      PERL_USE_UNSAFE_INC: 0
+
+    name: test (strawberry ${{ matrix.perl-version }})
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.name }}
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: ${{ matrix.perl-version }}
+          distribution: strawberry
+      # Installs ExtUtils::Depends 0.8002 or newer, because 0.8001, which Strawberry Perl 5.34
+      # ships, only looks for the libraries of other XS modules as .lib or .a files, and Strawberry
+      # installs them as .xs.dll. strictures' extras multidimensional and bareword::filehandles then
+      # fail to link against B::Hooks::OP::Check.
+      - name: Update ExtUtils::Depends
+        run: cpanm --notest "ExtUtils::Depends~0.8002"
+      - name: Install deps
+        id: deps
+        run: cpanm --notest --installdeps .
+        env:
+          PERL_CPANM_HOME: ${{ runner.temp }}\cpanm
+      # Prints the build logs, because cpanm itself only says which module failed.
+      - name: Show cpanm's build log
+        if: ${{ failure() && steps.deps.outcome == 'failure' }}
+        run: Get-Content "$env:RUNNER_TEMP\cpanm\work\*\build.log"
+      - name: Run Makefile.PL
+        id: makefile
+        run: perl Makefile.PL
+      - name: Run the tests
+        run: gmake test
+      # Runs the tests again with Git for Windows' perl as the node. A native Windows perl can't be
+      # the node, so the tests that start a local node are skipped without a perl of another
+      # platform in OBJECT_REMOTE_PERL_BIN. Git's perl needs no modules of its own for the tests,
+      # because the fat node brings them.
+      - name: Run the tests with Git for Windows' perl as the node
+        if: ${{ !cancelled() && steps.makefile.outcome == 'success' }}
+        run: gmake test
+        env:
+          OBJECT_REMOTE_PERL_BIN: C:\Program Files\Git\usr\bin\perl.exe
+
+  test-cygwin:
+    needs:
+      - build
+
+    runs-on: windows-latest
+    # Stops a run whose connections hang, instead of holding the runner for the default 6 hours.
+    timeout-minutes: 30
+
+    env:
+      AUTOMATED_TESTING: 1
+      PERL_USE_UNSAFE_INC: 0
+      # Keeps Windows programs out of PATH, so that the login shell finds only Cygwin's perl and
+      # make, and keeps the login shell in the workspace instead of the home folder.
+      CYGWIN_NOWINPATH: 1
+      CHERE_INVOKING: 1
+
+    defaults:
+      run:
+        shell: D:\cygwin\bin\bash.exe --login -eo pipefail -o igncr '{0}'
+
+    name: test (cygwin)
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.name }}
+      - uses: cygwin/cygwin-install-action@v7
+        with:
+          packages: |
+            curl
+            make
+            perl
+      # Fetches the fatpacked cpanm of a fixed release, because Cygwin has no package for it.
+      - name: Install cpanm
+        run: |
+          curl -sSfL --create-dirs -o /usr/local/bin/cpanm https://raw.githubusercontent.com/miyagawa/cpanminus/1.7049/cpanm
+          chmod +x /usr/local/bin/cpanm
+      - name: Install deps
+        id: deps
+        run: cpanm --notest --installdeps .
+      # Prints the build logs, because cpanm itself only says which module failed.
+      - name: Show cpanm's build log
+        if: ${{ failure() && steps.deps.outcome == 'failure' }}
+        run: cat ~/.cpanm/work/*/build.log
+      - name: Run Makefile.PL
+        run: perl Makefile.PL
+      - name: Run the tests
+        run: make test
