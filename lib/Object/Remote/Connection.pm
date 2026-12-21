@@ -14,6 +14,7 @@ use IO::Handle;
 use POSIX ":sys_wait_h";
 use Module::Runtime qw(use_module);
 use Scalar::Util qw(weaken blessed refaddr openhandle);
+use List::Util qw(first);
 use JSON::PP qw(encode_json);
 use Future;
 use Carp qw(croak);
@@ -98,6 +99,13 @@ after BUILD => sub {
   return;
 };
 
+# Encode and decode with the first of these modules that loads, because the
+# XS modules are much faster on large messages. JSON::PP is the fallback,
+# which the fat node ships to remote perls that don't have it. The first
+# connection stores its choice in $JSON_CLASS for all later ones.
+our @JSON_CLASSES = qw(Cpanel::JSON::XS JSON::XS JSON::PP);
+our $JSON_CLASS;
+
 sub BUILD { }
 
 sub is_valid {
@@ -177,7 +185,8 @@ sub _id_to_remote_object {
 
 sub _build__json {
   weaken(my $self = shift);
-  JSON::PP->new->filter_json_single_key_object(
+  $JSON_CLASS ||= first { eval { use_module($_) } } @JSON_CLASSES;
+  $JSON_CLASS->new->filter_json_single_key_object(
     __remote_object__ => sub {
       $self->_id_to_remote_object(@_);
     }
