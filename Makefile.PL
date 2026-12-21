@@ -1,6 +1,6 @@
 use strict;
 use warnings FATAL => 'all';
-use 5.008;
+use 5.010;
 
 die "Windows not supported due to lack of non-blocking pipes\n" if $^O eq 'MSWin32';
 
@@ -20,6 +20,7 @@ my %META = (
     },
     runtime => {
       requires => {
+        'perl'                      => '5.010',
         'Class::C3'                 => 0, # required to fatpack Moo
         'Devel::GlobalDestruction'  => 0, # required to fatpack Moo
         'Future'                    => 0.49,
