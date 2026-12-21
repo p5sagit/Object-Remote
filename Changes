@@ -1,5 +1,7 @@
 Revision history for Object-Remote
 
+  - speed up large messages by using Cpanel::JSON::XS or JSON::XS where installed
+
 0.005004 - 2026-10-11
   - fix Windows value for $^O (it's MSWin32, not Win32)
   - add documentation for connections over Unix sockets
