@@ -16,6 +16,7 @@ my %META = (
     test => {
       requires => {
         'Test::More'  => '0.96',
+        'Test::Fatal' => 0,
       },
     },
     runtime => {
