@@ -14,6 +14,7 @@ with 'Object::Remote::Role::Connector';
 
 has module_sender => (is => 'lazy');
 has watchdog_timeout => ( is => 'ro', required => 1, default => sub { undef });
+has skip_fatnode => (is => 'ro');
 has forward_env => (is => 'ro', required => 1, builder => 1);
 has perl_command => (is => 'lazy');
 has pid => (is => 'rwp');
@@ -247,8 +248,6 @@ sub fatnode_text {
   my $watchdog_timeout = $self->watchdog_timeout;
   my $text = '';
 
-  require Object::Remote::FatNode;
-
   if (defined($connection_timeout)) {
     $text .= "alarm($connection_timeout);\n";
   }
@@ -267,6 +266,20 @@ sub fatnode_text {
   #setup on the remote side yet so this flag allows a graceful
   #degredation to happen
   $text .= '$Object::Remote::FatNode::REMOTE_NODE = "1";' . "\n";
+
+  if ($self->skip_fatnode) {
+    #dies on the remote side if its Object::Remote is older than ours
+    my $our_version = Object::Remote->VERSION;
+    return $text . <<"END";
+require Object::Remote;
+Object::Remote->VERSION('$our_version');
+require Object::Remote::Node;
+Object::Remote::Node->run(watchdog_timeout => \$WATCHDOG_TIMEOUT);
+__END__
+END
+  }
+
+  require Object::Remote::FatNode;
 
   $text .= <<'END';
 $INC{'Object/Remote/FatNode.pm'} = __FILE__;
@@ -335,6 +348,14 @@ and is configurable via arguments passed to the constructor.
 
 By default the Perl interpeter will be executed as "perl -" but this can be changed by
 providing an array reference as the value to the perl_command attribute during construction.
+
+=item skip_fatnode
+
+By default the connection starts by sending the Perl interpreter the code of Object::Remote
+and of the modules it needs, so that nothing has to be installed for that interpreter. This is
+around a megabyte. If you know that Object::Remote is installed there, set this to a true value
+to have the interpreter load it from its own C<@INC> instead, which makes connecting faster. The
+connection fails if the installed version is older than the local one.
 
 =item stderr
 
